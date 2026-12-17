@@ -4,6 +4,22 @@ Integration with Elgato StreamDeck
 
 ## attributes
 
+### Multiple Stream Decks
+
+Configure one service per deck and set each service's optional `serial` attribute
+to its USB serial number, for example `"serial": "AL12H1A07123"`. On Linux,
+run `sudo lsusb -v -d 0fd9: | grep -E 'iProduct|iSerial'` to list the decks.
+
+All models, including `streamdeck-any` and `pickup`, match the serial at startup
+regardless of USB port. A missing serial match fails startup for that service.
+Omitting `serial` preserves the original first-match behavior.
+
+With a single deck you can leave `serial` out. With more than one deck, set
+`serial` on every service, and give each service a different serial. A service
+without a serial opens the first deck it finds, which may be the deck another
+service names by serial. That service then fails to start, and which deck is
+found first can change after a reboot or a port swap.
+
 ### simple-config
 
 ```json

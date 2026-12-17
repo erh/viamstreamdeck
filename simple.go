@@ -43,18 +43,18 @@ func NewStreamDeck(ctx context.Context, name resource.Name, deps resource.Depend
 	}
 
 	if ms == nil {
-		ms = FindAttachedStreamDeck()
-		if ms == nil {
-			return nil, fmt.Errorf("no streamdeck found")
+		ms, err = findAttachedStreamDeck(conf.Serial)
+		if err != nil {
+			return nil, err
 		}
 	}
 
 	routeStandardLog(logger)
-	sd, err := streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
+	sd, err := streamdeck.NewStreamDeckWithConfig(&ms.Conf, conf.Serial)
 	if err != nil && ms == ModelOriginal {
 		// original vs original2 is confusing, try it
 		ms = ModelOriginal2
-		sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
+		sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, conf.Serial)
 	}
 	if err != nil {
 		return nil, err
@@ -127,6 +127,10 @@ func (sdc *streamdeckComponent) Reconfigure(ctx context.Context, deps resource.D
 func (sdc *streamdeckComponent) reconfigure(ctx context.Context, deps resource.Dependencies, newConf *Config) error {
 	sdc.configLock.Lock()
 	defer sdc.configLock.Unlock()
+
+	if newConf.Serial != sdc.conf.Serial {
+		return resource.NewMustRebuildError(sdc.name)
+	}
 
 	sdc.deps = deps
 	sdc.conf = newConf

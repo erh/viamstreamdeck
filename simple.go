@@ -75,9 +75,7 @@ type deck interface {
 	Close() error
 }
 
-// startOnDeck takes ownership of an opened deck and closes it if setup fails:
-// an unclosed deck stays claimed by this process, and every rebuild after that
-// fails with "hidapi: failed to open device" until the module restarts.
+// startOnDeck takes ownership of sd: it closes sd if setup fails.
 func startOnDeck(ctx context.Context, name resource.Name, deps resource.Dependencies, ms *ModelSetup, conf *Config, logger logging.Logger, sd deck) (*streamdeckComponent, error) {
 	sdc := &streamdeckComponent{
 		name:   name,

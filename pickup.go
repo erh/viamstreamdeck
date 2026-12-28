@@ -51,6 +51,7 @@ type PickupConfig struct {
 	Motion     string
 	WatchPose  string `json:"watch_pose"`
 	Brightness uint16
+	Serial     string `json:"serial,omitempty"`
 }
 
 func (pc *PickupConfig) Validate(_ string) ([]string, []string, error) {
@@ -84,9 +85,9 @@ func (pc *PickupConfig) Validate(_ string) ([]string, []string, error) {
 }
 
 func NewPickup(ctx context.Context, name resource.Name, deps resource.Dependencies, conf *PickupConfig, logger logging.Logger) (*Pickup, error) {
-	ms := FindAttachedStreamDeck()
-	if ms == nil {
-		return nil, fmt.Errorf("no streamdeck found")
+	ms, err := findAttachedStreamDeck(conf.Serial)
+	if err != nil {
+		return nil, err
 	}
 
 	p := &Pickup{
@@ -95,8 +96,6 @@ func NewPickup(ctx context.Context, name resource.Name, deps resource.Dependenci
 		conf:   conf,
 		ms:     ms,
 	}
-
-	var err error
 
 	p.arm, err = arm.FromDependencies(deps, conf.Arm)
 	if err != nil {
@@ -137,7 +136,7 @@ func NewPickup(ctx context.Context, name resource.Name, deps resource.Dependenci
 
 	// keep this last so we don't have to close it
 	routeStandardLog(logger)
-	p.sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
+	p.sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, conf.Serial)
 	if err != nil {
 		return nil, err
 	}

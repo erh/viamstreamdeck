@@ -3,6 +3,7 @@ package viamstreamdeck
 import (
 	"context"
 	"fmt"
+	"image"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -48,6 +49,34 @@ func NewStreamDeck(ctx context.Context, name resource.Name, deps resource.Depend
 		}
 	}
 
+	routeStandardLog(logger)
+	sd, err := streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
+	if err != nil && ms == ModelOriginal {
+		// original vs original2 is confusing, try it
+		ms = ModelOriginal2
+		sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	return startOnDeck(ctx, name, deps, ms, conf, logger, sd)
+}
+
+// deck is the part of *streamdeck.StreamDeck the component drives.
+type deck interface {
+	SetBrightness(b uint16) error
+	WriteText(btnIndex int, textBtn streamdeck.TextButton) error
+	WriteTextOnImage(btnIndex int, imgIn image.Image, lines []streamdeck.TextLine) error
+	FillImage(btnIndex int, img image.Image) error
+	ClearBtn(btnIndex int) error
+	ClearAllBtns() error
+	SetBtnEventCb(ev streamdeck.BtnEvent)
+	Close() error
+}
+
+// startOnDeck takes ownership of sd: it closes sd if setup fails.
+func startOnDeck(ctx context.Context, name resource.Name, deps resource.Dependencies, ms *ModelSetup, conf *Config, logger logging.Logger, sd deck) (*streamdeckComponent, error) {
 	sdc := &streamdeckComponent{
 		name:   name,
 		logger: logger,
@@ -55,27 +84,14 @@ func NewStreamDeck(ctx context.Context, name resource.Name, deps resource.Depend
 		conf:   conf,
 		deps:   deps,
 		keys:   map[int]KeyConfig{},
+		sd:     sd,
 	}
 
-	routeStandardLog(logger)
-	sdc.sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
-	if err != nil && ms == ModelOriginal {
-		// original vs original2 is confusing, try it
-		ms = ModelOriginal2
-		sdc.ms = ModelOriginal2
-		sdc.sd, err = streamdeck.NewStreamDeckWithConfig(&ms.Conf, "")
-	}
-
+	err := sdc.updateBrightness(conf.Brightness)
 	if err != nil {
-		return nil, err
+		return nil, multierr.Combine(err, sd.Close())
 	}
 
-	err = sdc.updateBrightness(conf.Brightness)
-	if err != nil {
-		return nil, err
-	}
-
-	// Initialize with appropriate keys
 	if len(conf.Pages) > 0 {
 		sdc.currentPage = conf.InitialPage
 		logger.Debugf("Initializing with page: %s", sdc.currentPage)
@@ -83,7 +99,7 @@ func NewStreamDeck(ctx context.Context, name resource.Name, deps resource.Depend
 
 	err = sdc.updateKeys(ctx)
 	if err != nil {
-		return nil, err
+		return nil, multierr.Combine(err, sd.Close())
 	}
 
 	sdc.sd.SetBtnEventCb(func(s streamdeck.State, e streamdeck.Event) {
@@ -128,7 +144,7 @@ type streamdeckComponent struct {
 	logger logging.Logger
 	ms     *ModelSetup
 
-	sd *streamdeck.StreamDeck
+	sd deck
 
 	configLock sync.Mutex
 	deps       resource.Dependencies

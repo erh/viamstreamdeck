@@ -637,13 +637,25 @@ func (sdc *streamdeckComponent) handleUpdateDisplay(ctx context.Context, cmd map
 	updated := map[string]interface{}{}
 
 	// Handle brightness update
-	if updateCmd.Brightness != nil {
+	applyBrightness := func() error {
+		if updateCmd.Brightness == nil {
+			return nil
+		}
 		err := sdc.updateBrightness(*updateCmd.Brightness)
 		if err != nil {
-			return nil, fmt.Errorf("failed to update brightness: %w", err)
+			return fmt.Errorf("failed to update brightness: %w", err)
 		}
 		sdc.conf.Brightness = *updateCmd.Brightness
 		updated["brightness"] = *updateCmd.Brightness
+		return nil
+	}
+
+	// With pages, brightness waits until the keys are accepted, so a rejected
+	// update changes nothing. A flat config sets it first, as it always has.
+	if !sdc.isPaged() {
+		if err := applyBrightness(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Handle key updates
@@ -653,6 +665,12 @@ func (sdc *streamdeckComponent) handleUpdateDisplay(ctx context.Context, cmd map
 			return nil, err
 		}
 		updated["keys"] = updatedKeys
+	}
+
+	if sdc.isPaged() {
+		if err := applyBrightness(); err != nil {
+			return nil, err
+		}
 	}
 
 	// Handle dial updates
@@ -840,6 +858,10 @@ func (sdc *streamdeckComponent) handleKeyUpdates(ctx context.Context, cmd Update
 			return nil, fmt.Errorf("key %d is addressed more than once", keyNum)
 		}
 		seen[keyNum] = true
+
+		if n := sdc.ms.Conf.NumButtons(); keyNum < 0 || keyNum >= n {
+			return nil, fmt.Errorf("invalid key number %d: the deck has keys 0 to %d", keyNum, n-1)
+		}
 
 		draw, err := sdc.renderKey(ctx, newKey)
 		if err != nil {

@@ -146,3 +146,14 @@ func TestFlatEmptyMethodIsAnErrorNotAPanic(t *testing.T) {
 	_, err := update(sdc, keyUpdate("9", map[string]interface{}{"text": "x", "component": "thing"}))
 	mustErr(t, err, "only support DoCommand and SetPosition")
 }
+
+// A flat config sets the brightness before it looks at the keys, as it always
+// has, so a rejected key doesn't undo it.
+func TestFlatBrightnessAppliesDespiteARejectedKey(t *testing.T) {
+	sdc, fd := newTestComponent(t, flatConfig(), "thing")
+	body := keyUpdate("0", map[string]interface{}{"image": "nope.png"})
+	body["brightness"] = 40
+	_, err := update(sdc, body)
+	mustErr(t, err, "unknown image")
+	test.That(t, fd.brightness, test.ShouldEqual, uint16(40))
+}

@@ -264,3 +264,44 @@ func TestConfigNameIsOptionalAndNotValidatedAtLoad(t *testing.T) {
 	_, _, err := conf.Validate("")
 	test.That(t, err, test.ShouldBeNil)
 }
+
+func TestPagedRejectedUpdateLeavesBrightness(t *testing.T) {
+	for name, body := range map[string]map[string]interface{}{
+		"unknown image": {"keys": map[string]interface{}{"0": map[string]interface{}{"image": "nope.png"}}},
+		"unknown page":  {"page": "missing", "keys": map[string]interface{}{"0": map[string]interface{}{"text": "x"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sdc, fd := newTestComponent(t, pagedConfig(), "thing")
+			body["brightness"] = 40
+			_, err := update(sdc, body)
+			test.That(t, err, test.ShouldNotBeNil)
+			test.That(t, fd.brightness, test.ShouldEqual, uint16(0))
+			test.That(t, sdc.conf.Brightness, test.ShouldEqual, 0)
+		})
+	}
+}
+
+func TestPagedUpdateAppliesBrightnessAndKeysTogether(t *testing.T) {
+	sdc, fd := newTestComponent(t, pagedConfig(), "thing")
+	body := keyUpdate("0", map[string]interface{}{"text": "new"})
+	body["brightness"] = 40
+	res, err := update(sdc, body)
+	test.That(t, err, test.ShouldBeNil)
+	test.That(t, res, test.ShouldResemble, map[string]interface{}{"brightness": 40, "keys": []int{0}})
+	test.That(t, fd.button(0), test.ShouldEqual, "text:new")
+	test.That(t, fd.brightness, test.ShouldEqual, uint16(40))
+	test.That(t, sdc.conf.Brightness, test.ShouldEqual, 40)
+}
+
+func TestPagedRejectsKeyNumbersTheDeckDoesNotHave(t *testing.T) {
+	for _, ref := range []string{"-1", "15"} { // the test deck has keys 0-14
+		sdc, fd := newTestComponent(t, pagedConfig(), "thing")
+		_, err := update(sdc, map[string]interface{}{"keys": map[string]interface{}{
+			"0": map[string]interface{}{"text": "good"},
+			ref: map[string]interface{}{"text": "x", "component": "thing", "method": "do_command"},
+		}})
+		mustErr(t, err, "the deck has keys 0 to 14")
+		test.That(t, fd.button(0), test.ShouldEqual, "text:home0")
+		test.That(t, len(sdc.conf.Pages["home"]), test.ShouldEqual, 2)
+	}
+}

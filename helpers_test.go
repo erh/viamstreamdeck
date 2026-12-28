@@ -21,6 +21,9 @@ type fakeDeck struct {
 	buttons    map[int]string
 	brightness uint16
 	clearedAll int
+	closes     int
+
+	drawErr error // returned by every draw, if set
 }
 
 func newFakeDeck() *fakeDeck {
@@ -38,6 +41,9 @@ func linesText(lines []streamdeck.TextLine) string {
 func (f *fakeDeck) set(idx int, what string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.drawErr != nil {
+		return f.drawErr
+	}
 	f.buttons[idx] = what
 	return nil
 }
@@ -85,7 +91,12 @@ func (f *fakeDeck) WriteTextOnImage(idx int, _ image.Image, lines []streamdeck.T
 	return f.set(idx, "image+text:"+linesText(lines))
 }
 
-func (f *fakeDeck) Close() error { return nil }
+func (f *fakeDeck) Close() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.closes++
+	return nil
+}
 
 // fakeThing is a stand-in for any component a key points at.
 type fakeThing struct {

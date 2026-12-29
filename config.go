@@ -3,7 +3,6 @@ package viamstreamdeck
 import (
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -39,25 +38,15 @@ func (kc *KeyConfig) Validate() error {
 
 	// Validate font exists (if specified)
 	if kc.TextFont != nil {
-		if _, ok := assetFonts[*kc.TextFont]; !ok {
-			availableFonts := []string{}
-			for fontName := range assetFonts {
-				availableFonts = append(availableFonts, fontName)
-			}
-			sort.Strings(availableFonts)
-			return fmt.Errorf("unknown font %s. Available fonts: %s", *kc.TextFont, strings.Join(availableFonts, ", "))
+		if GetFont(*kc.TextFont) == nil {
+			return fmt.Errorf("unknown font %s. Available fonts: %s", *kc.TextFont, strings.Join(assetNames(assetFonts), ", "))
 		}
 	}
 
 	// Validate image exists (if specified)
 	if kc.Image != "" {
-		if _, ok := assetImages[kc.Image]; !ok {
-			availableImages := []string{}
-			for imageName := range assetImages {
-				availableImages = append(availableImages, imageName)
-			}
-			sort.Strings(availableImages)
-			return fmt.Errorf("unknown image %s. Available images: %s", kc.Image, strings.Join(availableImages, ", "))
+		if _, ok := getImage(kc.Image); !ok {
+			return fmt.Errorf("unknown image %s. Available images: %s", kc.Image, strings.Join(assetNames(assetImages), ", "))
 		}
 	}
 
@@ -66,6 +55,11 @@ func (kc *KeyConfig) Validate() error {
 
 func (kc *KeyConfig) snakeMethod() string {
 	return snakeToCamel(kc.Method)
+}
+
+// readsSwitch reports whether drawing the key means asking its switch what to show.
+func (kc *KeyConfig) readsSwitch() bool {
+	return kc.Text == "" && kc.Image == "" && kc.snakeMethod() == "SetPosition"
 }
 
 type DialConfig struct {
@@ -118,20 +112,10 @@ func (c *Config) Validate(p string) ([]string, []string, error) {
 		}
 
 		// Debug log all loaded fonts
-		fontNames := []string{}
-		for fontName := range assetFonts {
-			fontNames = append(fontNames, fontName)
-		}
-		sort.Strings(fontNames)
-		logger.Debugf("Loaded fonts: %s", strings.Join(fontNames, ", "))
+		logger.Debugf("Loaded fonts: %s", strings.Join(assetNames(assetFonts), ", "))
 
 		// Debug log all loaded images
-		imageNames := []string{}
-		for imageName := range assetImages {
-			imageNames = append(imageNames, imageName)
-		}
-		sort.Strings(imageNames)
-		logger.Debugf("Loaded images: %s", strings.Join(imageNames, ", "))
+		logger.Debugf("Loaded images: %s", strings.Join(assetNames(assetImages), ", "))
 	}
 
 	ret := []string{}

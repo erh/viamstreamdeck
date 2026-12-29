@@ -48,13 +48,13 @@ found first can change after a reboot or a port swap.
   "keys": [
              {
                  "text": "The",
-                 "text_font": "NotoEmoji-Regular.tff"
+                 "text_font": "NotoEmoji-Regular.ttf"
              }
   ]
 }
 ```
 
-Currently only `NotoEmoji-Regular.tff` is included with the module. You can load additional fonts as an asset if desired. Note that rendering is limited to a small character set within hte font. This is a known limitation of the freetype library's DrawString() method that is used. Cahracters outside the Basic Multilingual Plane (BMP) (characters above U+FFFF) cannot be rendered. If this is needed, use images instead.
+Currently only `NotoEmoji-Regular.ttf` is included with the module. You can load additional fonts as an asset if desired. Note that rendering is limited to a small character set within hte font. This is a known limitation of the freetype library's DrawString() method that is used. Cahracters outside the Basic Multilingual Plane (BMP) (characters above U+FFFF) cannot be rendered. If this is needed, use images instead.
 
 
 ### adding images and font assets
@@ -127,7 +127,7 @@ You can update individual keys by specifying the key number and the properties t
 
 **Available key properties:**
 - `text` - Text to display on the key
-- `text_color` - Color of the text (e.g., "red", "blue", "#FF0000")
+- `text_color` - Color of the text by name (e.g., "red", "blue"). Hex codes such as "#FF0000" are not supported
 - `color` - Background color of the key
 - `image` - Image file to display (must be in assets)
 - `component` - Component to call when key is pressed
@@ -331,7 +331,7 @@ With `pages` configured, `update_display` edits a page instead of the flat key l
 ```
 
 - A change to the page that is showing is drawn immediately. A change to any other page is kept and drawn when that page is shown, so a page you can't see stays current.
-- The update is checked when it is sent. If any key could not be drawn, for example a key number the deck doesn't have, an unknown `image`, an unsupported `method`, a `SetPosition` key whose position doesn't exist, or a key with nothing to display, the whole update is rejected before anything is drawn or changed, instead of failing later when someone switches to that page. If the deck itself fails partway through an update, for example because it is unplugged, the keys already applied stay applied. A key that points at a component that isn't present is not an error; it shows the crossed-circle image, as it does on every page.
+- The update is checked when it is sent. If any key could not be drawn, for example a key number the deck doesn't have, an unknown `image`, an unsupported `method`, a `SetPosition` key whose position doesn't exist, or a key with nothing to display, the whole update is rejected before anything is drawn or changed, instead of failing later when someone switches to that page. If the deck itself fails partway through an update, for example because it is unplugged, the keys already applied stay applied. A key that points at a component that isn't present, or a switch that doesn't respond, is not an error; it shows the crossed-circle image, as it does on every page.
 - A key can only be added to the page that is showing. Updating a key that a hidden page doesn't have is an error.
 - Updates last until the component is reconfigured, which resets the pages to the configured ones, as with flat `keys`.
 - `brightness` and `dials` apply to the whole deck. `page` only affects `keys`, and is ignored by a config that uses `keys` instead of `pages`.

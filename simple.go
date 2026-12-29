@@ -2,11 +2,11 @@ package viamstreamdeck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"sort"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"go.uber.org/multierr"
@@ -111,7 +111,7 @@ func startOnDeck(ctx context.Context, name resource.Name, deps resource.Dependen
 		}
 	})
 
-	go sdc.stateChecker()
+	sdc.startStateChecker()
 
 	return sdc, nil
 }
@@ -133,16 +133,33 @@ func (sdc *streamdeckComponent) reconfigure(ctx context.Context, deps resource.D
 		return resource.NewMustRebuildError(sdc.name)
 	}
 
+	sdc.stateLock.Lock()
 	sdc.deps = deps
 	sdc.conf = newConf
+	sdc.stateLock.Unlock()
 
-	err := sdc.updateBrightness(newConf.Brightness)
+	return sdc.redrawInLock(ctx)
+}
+
+// redrawInLock draws the current config. Caller holds configLock.
+func (sdc *streamdeckComponent) redrawInLock(ctx context.Context) error {
+	if sdc.closed {
+		return errClosed
+	}
+
+	err := sdc.updateBrightness(sdc.conf.Brightness)
 	if err != nil {
 		return err
 	}
 
 	return sdc.updateKeys(ctx)
 }
+
+// componentTimeout limits how long drawing one key waits for the component it
+// points at.
+const componentTimeout = 2 * time.Second
+
+var errClosed = errors.New("streamdeck is closed")
 
 type streamdeckComponent struct {
 	name   resource.Name
@@ -151,14 +168,30 @@ type streamdeckComponent struct {
 
 	sd deck
 
-	configLock sync.Mutex
-	deps       resource.Dependencies
-	conf       *Config
-	keys       map[int]KeyConfig
-
+	// configLock serializes everything that draws on the deck or changes what it
+	// shows. It is held while waiting on components, so key presses and dial
+	// turns must not take it: a component that hangs would block every key.
+	configLock  sync.Mutex
 	currentPage string
+	closed      bool
 
-	closed atomic.Int32
+	// stateLock guards what key presses and dial turns read: deps, keys, conf and
+	// its dials. Hold it only briefly, never while drawing or calling a component.
+	// Writers hold configLock too, so a holder of configLock can read without it.
+	stateLock sync.Mutex
+	deps      resource.Dependencies
+	conf      *Config
+	keys      map[int]KeyConfig
+
+	stopStateChecker context.CancelFunc
+	stateCheckerDone sync.WaitGroup
+}
+
+// setKey records a key as live, so that pressing it works. Caller holds configLock.
+func (sdc *streamdeckComponent) setKey(k KeyConfig) {
+	sdc.stateLock.Lock()
+	defer sdc.stateLock.Unlock()
+	sdc.keys[k.Key] = k
 }
 
 func (sdc *streamdeckComponent) updateBrightness(level int) error {
@@ -227,18 +260,7 @@ func (sdc *streamdeckComponent) renderKey(ctx context.Context, k KeyConfig) (fun
 	if !ok && !sdc.isSelfReference(k.Component) {
 		sdc.logger.Warnf("missing component %v deps: %v", k.Component, sdc.deps)
 
-		img, ok := assetImages["x.jpg"]
-		if !ok {
-			return nil, fmt.Errorf("can't find dependency %s nore, the x image :(", k.Component)
-		}
-
-		return func() error {
-			return sdc.sd.WriteTextOnImage(
-				k.Key,
-				img,
-				[]streamdeck.TextLine{{Text: k.Component, PosX: 10, PosY: 30, FontSize: 20, FontColor: getColor("black", "black")}},
-			)
-		}, nil
+		return sdc.renderUnavailable(k)
 	}
 
 	if snakeToCamel(k.Method) != "DoCommand" && snakeToCamel(k.Method) != "SetPosition" {
@@ -246,7 +268,7 @@ func (sdc *streamdeckComponent) renderKey(ctx context.Context, k KeyConfig) (fun
 	}
 
 	if k.Image != "" {
-		img, ok := assetImages[k.Image]
+		img, ok := getImage(k.Image)
 		if ok {
 			if k.Text != "" {
 				return func() error {
@@ -262,14 +284,19 @@ func (sdc *streamdeckComponent) renderKey(ctx context.Context, k KeyConfig) (fun
 		return nil, fmt.Errorf("unknown image [%s]", k.Image)
 	}
 
-	if k.Text == "" && snakeToCamel(k.Method) == "SetPosition" {
-		s, err := sdc.findSwitch(ctx, k.Component)
+	if k.readsSwitch() {
+		s, err := sdc.findSwitch(k.Component)
 		if err != nil {
 			return nil, err
 		}
+
+		ctx, cancel := context.WithTimeout(ctx, componentTimeout)
+		defer cancel()
+
 		_, names, err := s.GetNumberOfPositions(ctx, nil)
 		if err != nil {
-			return nil, err
+			sdc.logger.Warnf("can't read switch %v: %v", k.Component, err)
+			return sdc.renderUnavailable(k)
 		}
 
 		n, err := sdc.findSwitchArg(k)
@@ -284,7 +311,8 @@ func (sdc *streamdeckComponent) renderKey(ctx context.Context, k KeyConfig) (fun
 		if k.Color == "" && k.TextColor == "" {
 			pos, err := s.GetPosition(ctx, nil)
 			if err != nil {
-				return nil, err
+				sdc.logger.Warnf("can't read switch %v: %v", k.Component, err)
+				return sdc.renderUnavailable(k)
 			}
 
 			if pos == n {
@@ -306,6 +334,23 @@ func (sdc *streamdeckComponent) renderKey(ctx context.Context, k KeyConfig) (fun
 	}
 
 	return nil, fmt.Errorf("nothing to display for key %v", k)
+}
+
+// renderUnavailable shows a key whose component is missing or not responding as
+// a crossed circle.
+func (sdc *streamdeckComponent) renderUnavailable(k KeyConfig) (func() error, error) {
+	img, ok := getImage("x.jpg")
+	if !ok {
+		return nil, fmt.Errorf("can't find dependency %s nore, the x image :(", k.Component)
+	}
+
+	return func() error {
+		return sdc.sd.WriteTextOnImage(
+			k.Key,
+			img,
+			[]streamdeck.TextLine{{Text: k.Component, PosX: 10, PosY: 30, FontSize: 20, FontColor: getColor("black", "black")}},
+		)
+	}, nil
 }
 
 func (sdc *streamdeckComponent) updateKey(ctx context.Context, k KeyConfig) error {
@@ -333,19 +378,38 @@ func (sdc *streamdeckComponent) applyKeys(ctx context.Context, keys []KeyConfig)
 				sdc.logger.Errorf("failed to clear key %d: %v", keyIdx, err)
 			}
 			// Remove from internal cache
+			sdc.stateLock.Lock()
 			delete(sdc.keys, keyIdx)
+			sdc.stateLock.Unlock()
 		}
 	}
 
-	// Apply all the new keys
+	// Keys that have to ask a switch what to show go last, so a slow switch
+	// doesn't hold up the others.
+	var ordered, readers []KeyConfig
 	for _, k := range keys {
-		err := sdc.updateKey(ctx, k)
-		if err != nil {
-			return err
+		if k.readsSwitch() {
+			readers = append(readers, k)
+		} else {
+			ordered = append(ordered, k)
 		}
-		sdc.keys[k.Key] = k
 	}
-	return nil
+	ordered = append(ordered, readers...)
+
+	// A key that can't be rendered is reported, but doesn't stop the others.
+	var errs error
+	for _, k := range ordered {
+		draw, err := sdc.renderKey(ctx, k)
+		if err != nil {
+			errs = multierr.Append(errs, fmt.Errorf("key %d: %w", k.Key, err))
+			continue
+		}
+		if err := draw(); err != nil {
+			return multierr.Append(errs, err)
+		}
+		sdc.setKey(k)
+	}
+	return errs
 }
 
 // updateKeys resolves which keys should be displayed based on the current
@@ -388,8 +452,10 @@ func (sdc *streamdeckComponent) findSwitchArg(k KeyConfig) (uint32, error) {
 	return 0, fmt.Errorf("need 1 number arg, got: %v", k.Args)
 }
 
-func (sdc *streamdeckComponent) findSwitch(ctx context.Context, name string) (toggleswitch.Switch, error) {
+func (sdc *streamdeckComponent) findSwitch(name string) (toggleswitch.Switch, error) {
+	sdc.stateLock.Lock()
 	r, ok := vmodutils.FindDep(sdc.deps, name)
+	sdc.stateLock.Unlock()
 	if !ok {
 		return nil, fmt.Errorf("no resource %s", name)
 	}
@@ -404,8 +470,8 @@ func (sdc *streamdeckComponent) findSwitch(ctx context.Context, name string) (to
 }
 
 func (sdc *streamdeckComponent) getKeyConfig(which int) (*KeyConfig, error) {
-	sdc.configLock.Lock()
-	defer sdc.configLock.Unlock()
+	sdc.stateLock.Lock()
+	defer sdc.stateLock.Unlock()
 
 	k, ok := sdc.keys[which]
 	if !ok {
@@ -415,8 +481,8 @@ func (sdc *streamdeckComponent) getKeyConfig(which int) (*KeyConfig, error) {
 }
 
 func (sdc *streamdeckComponent) getResourceAndCommandForKey(which int, e streamdeck.Event) (resource.Resource, map[string]interface{}, error) {
-	sdc.configLock.Lock()
-	defer sdc.configLock.Unlock()
+	sdc.stateLock.Lock()
+	defer sdc.stateLock.Unlock()
 
 	k, ok := sdc.keys[which]
 	if !ok {
@@ -447,8 +513,8 @@ func (sdc *streamdeckComponent) getResourceAndCommandForKey(which int, e streamd
 }
 
 func (sdc *streamdeckComponent) getResourceAndCommandForDial(which int) (resource.Resource, string, error) {
-	sdc.configLock.Lock()
-	defer sdc.configLock.Unlock()
+	sdc.stateLock.Lock()
+	defer sdc.stateLock.Unlock()
 
 	for _, dc := range sdc.conf.Dials {
 		if which != dc.Dial {
@@ -492,7 +558,7 @@ func (sdc *streamdeckComponent) handleKeyPress(ctx context.Context, s streamdeck
 		sdc.logger.Infof("event %v got result %v", e, res)
 		return nil
 	} else if k.snakeMethod() == "SetPosition" {
-		s, err := sdc.findSwitch(ctx, k.Component)
+		s, err := sdc.findSwitch(k.Component)
 		if err != nil {
 			return err
 		}
@@ -552,20 +618,48 @@ func (sdc *streamdeckComponent) Name() resource.Name {
 	return sdc.name
 }
 
-func (sdc *streamdeckComponent) stateChecker() {
-	for sdc.closed.Load() == 0 {
+// startStateChecker redraws the deck once a second until Close.
+func (sdc *streamdeckComponent) startStateChecker() {
+	ctx, cancel := context.WithCancel(context.Background())
+	sdc.stopStateChecker = cancel
+	sdc.stateCheckerDone.Add(1)
+	go func() {
+		defer sdc.stateCheckerDone.Done()
+		sdc.stateChecker(ctx)
+	}()
+}
 
-		err := sdc.reconfigure(context.Background(), sdc.deps, sdc.conf)
-		if err != nil {
-			sdc.logger.Errorf("can't reconfigure: %v", err)
+func (sdc *streamdeckComponent) stateChecker(ctx context.Context) {
+	for ctx.Err() == nil {
+		sdc.configLock.Lock()
+		err := sdc.redrawInLock(ctx)
+		sdc.configLock.Unlock()
+		if err != nil && ctx.Err() == nil {
+			sdc.logger.Errorf("can't redraw: %v", err)
 		}
 
-		time.Sleep(time.Second)
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Second):
+		}
 	}
 }
 
+// Close waits for any drawing in progress, because closing the device during a
+// write frees memory the write is still using.
 func (sdc *streamdeckComponent) Close(ctx context.Context) error {
-	sdc.closed.Store(1)
+	if sdc.stopStateChecker != nil {
+		sdc.stopStateChecker()
+		sdc.stateCheckerDone.Wait()
+	}
+
+	sdc.configLock.Lock()
+	defer sdc.configLock.Unlock()
+	if sdc.closed {
+		return nil
+	}
+	sdc.closed = true
+
 	return multierr.Combine(sdc.sd.ClearAllBtns(), sdc.sd.Close())
 }
 
@@ -602,6 +696,10 @@ func (sdc *streamdeckComponent) setPage(ctx context.Context, pageName string) er
 	sdc.configLock.Lock()
 	defer sdc.configLock.Unlock()
 
+	if sdc.closed {
+		return errClosed
+	}
+
 	// Validate the page exists
 	keys, err := sdc.conf.GetKeysForPage(pageName)
 	if err != nil {
@@ -615,7 +713,9 @@ func (sdc *streamdeckComponent) setPage(ctx context.Context, pageName string) er
 	}
 
 	// Clear the current keys map
+	sdc.stateLock.Lock()
 	sdc.keys = map[int]KeyConfig{}
+	sdc.stateLock.Unlock()
 
 	// Update to the new page
 	sdc.currentPage = pageName
@@ -627,6 +727,10 @@ func (sdc *streamdeckComponent) setPage(ctx context.Context, pageName string) er
 func (sdc *streamdeckComponent) handleUpdateDisplay(ctx context.Context, cmd map[string]interface{}) (map[string]interface{}, error) {
 	sdc.configLock.Lock()
 	defer sdc.configLock.Unlock()
+
+	if sdc.closed {
+		return nil, errClosed
+	}
 
 	// Decode the command using mapstructure
 	var updateCmd UpdateDisplayCommand
@@ -702,6 +806,7 @@ func (sdc *streamdeckComponent) handleUpdateDisplay(ctx context.Context, cmd map
 			newDial.Dial = dialNum
 
 			// Update dial in config
+			sdc.stateLock.Lock()
 			if foundDial {
 				for i := range sdc.conf.Dials {
 					if sdc.conf.Dials[i].Dial == dialNum {
@@ -712,6 +817,7 @@ func (sdc *streamdeckComponent) handleUpdateDisplay(ctx context.Context, cmd map
 			} else {
 				sdc.conf.Dials = append(sdc.conf.Dials, newDial)
 			}
+			sdc.stateLock.Unlock()
 
 			updatedDials = append(updatedDials, dialNum)
 		}
@@ -798,7 +904,7 @@ func (sdc *streamdeckComponent) handleKeyUpdates(ctx context.Context, cmd Update
 			if err := p.draw(); err != nil {
 				return fmt.Errorf("failed to update key %d: %w", p.key.Key, err)
 			}
-			sdc.keys[p.key.Key] = p.key
+			sdc.setKey(p.key)
 		}
 		sdc.upsertKey(pageName, p.key)
 		return nil
@@ -848,7 +954,7 @@ func (sdc *streamdeckComponent) handleKeyUpdates(ctx context.Context, cmd Update
 			if err != nil {
 				return nil, fmt.Errorf("failed to update key %d: %w", keyNum, err)
 			}
-			sdc.keys[keyNum] = newKey
+			sdc.setKey(newKey)
 			sdc.upsertKey(pageName, newKey)
 			updatedKeys = append(updatedKeys, keyNum)
 			continue

@@ -11,7 +11,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 
 	"github.com/golang/freetype/truetype"
 )
@@ -19,6 +21,9 @@ import (
 //go:embed assets/*
 var assetsFS embed.FS
 
+// assetsLock guards the asset maps. Validating a config adds to them while decks
+// that are already running draw from them.
+var assetsLock sync.RWMutex
 var assetImages map[string]image.Image
 var assetFonts map[string]*truetype.Font
 
@@ -137,7 +142,28 @@ func loadFonts() (map[string]*truetype.Font, error) {
 
 // GetFont returns a font by filename, or nil if not found
 func GetFont(filename string) *truetype.Font {
+	assetsLock.RLock()
+	defer assetsLock.RUnlock()
 	return assetFonts[filename]
+}
+
+func getImage(filename string) (image.Image, bool) {
+	assetsLock.RLock()
+	defer assetsLock.RUnlock()
+	img, ok := assetImages[filename]
+	return img, ok
+}
+
+// assetNames returns the sorted names in one of the asset maps.
+func assetNames[T any](assets map[string]T) []string {
+	assetsLock.RLock()
+	defer assetsLock.RUnlock()
+	names := make([]string, 0, len(assets))
+	for name := range assets {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
 // LoadExternalFont loads a font from an absolute file path and adds it to assetFonts
@@ -153,6 +179,8 @@ func LoadExternalFont(path string) error {
 	}
 
 	filename := filepath.Base(path)
+	assetsLock.Lock()
+	defer assetsLock.Unlock()
 	assetFonts[filename] = font
 	return nil
 }
@@ -171,6 +199,8 @@ func LoadExternalImage(path string) error {
 	}
 
 	filename := filepath.Base(path)
+	assetsLock.Lock()
+	defer assetsLock.Unlock()
 	assetImages[filename] = img
 	return nil
 }
